@@ -14,6 +14,7 @@ from x10.cctp.iris_client import (
     fetch_iris_message_status,
     find_deposit_route,
     find_withdrawal_route,
+    to_token_units,
 )
 from x10.errors import ValidationError
 from x10.models.cctp import CctpProtocol, CctpTransferSpeed, IrisMessageState
@@ -254,6 +255,10 @@ async def test_fetch_iris_message_status(aiohttp_server):
             return web.Response(status=404)
         if tx_hash == "0xcomplete":
             return web.json_response({"messages": [{"status": "complete", "forwardState": "SUCCEEDED"}]})
+        if tx_hash == "0xattested_pending_forward":
+            return web.json_response({"messages": [{"status": "complete", "forwardState": "PENDING"}]})
+        if tx_hash == "0xattested_no_forward":
+            return web.json_response({"messages": [{"status": "complete"}]})
         if tx_hash == "0xfailed":
             return web.json_response({"messages": [{"status": "complete", "forwardState": "PERMANENTLY_FAILED"}]})
         return web.json_response({"messages": [{"status": "pending_confirmations", "forwardState": "PENDING"}]})
@@ -266,15 +271,113 @@ async def test_fetch_iris_message_status(aiohttp_server):
     async with aiohttp.ClientSession() as session:
         s404 = await fetch_iris_message_status(session, iris_base_url=base_url, source_domain=3, tx_hash="0x404")
         s_ok = await fetch_iris_message_status(session, iris_base_url=base_url, source_domain=3, tx_hash="0xcomplete")
+        s_att_pend = await fetch_iris_message_status(
+            session, iris_base_url=base_url, source_domain=3, tx_hash="0xattested_pending_forward"
+        )
+        s_att_none = await fetch_iris_message_status(
+            session, iris_base_url=base_url, source_domain=3, tx_hash="0xattested_no_forward"
+        )
         s_fail = await fetch_iris_message_status(session, iris_base_url=base_url, source_domain=3, tx_hash="0xfailed")
         s_wait = await fetch_iris_message_status(session, iris_base_url=base_url, source_domain=3, tx_hash="0xwait")
 
     assert_that(s404.state, equal_to(IrisMessageState.PENDING))
     assert_that(s_ok.state, equal_to(IrisMessageState.COMPLETE))
     assert_that(s_ok.forward_state, equal_to("SUCCEEDED"))
+    assert_that(s_att_pend.state, equal_to(IrisMessageState.PENDING))
+    assert_that(s_att_pend.forward_state, equal_to("PENDING"))
+    assert_that(s_att_none.state, equal_to(IrisMessageState.PENDING))
     assert_that(s_fail.state, equal_to(IrisMessageState.FAILED))
     assert_that(s_fail.forward_state, equal_to("PERMANENTLY_FAILED"))
     assert_that(s_wait.state, equal_to(IrisMessageState.PENDING))
+
+
+@pytest.mark.asyncio
+async def test_fetch_cctp_v2_usdc_requotes_when_second_fee_increases(aiohttp_server):
+    fees = iter(["250000", "300000", "300000"])
+    seen_amounts: list[str] = []
+
+    async def handle_quote(request: web.Request):
+        body = await request.json()
+        seen_amounts.append(body["amount"])
+        return web.json_response(
+            {
+                "signedQuote": MOCK_SIGNED_QUOTE,
+                "feeTotalAmount": next(fees),
+                "feeToken": body["feeToken"],
+                "expiry": {"blockEstimatedAt": 1_800_000_000},
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/v2/quote/burn/usdc/3/26", handle_quote)
+    server = await aiohttp_server(app)
+
+    info = create_cctp_info(iris_base_url=f"http://{server.host}:{server.port}")
+    asset, route = find_deposit_route(info, chain="ARB", asset_symbol="USD")
+
+    async with aiohttp.ClientSession() as session:
+        quote = await fetch_cctp_deposit_quote(
+            session,
+            cctp_info=info,
+            asset=asset,
+            route=route,
+            amount=Decimal("10"),
+            hook_data=HOOK_DATA,
+        )
+
+    assert_that(seen_amounts, equal_to(["10000000", "9750000", "9700000"]))
+    assert_that(quote.burn_amount_units, equal_to(9_700_000))
+    assert_that(quote.fee_total_units, equal_to(300_000))
+    assert_that(quote.approval_required_units, equal_to(10_000_000))
+
+
+@pytest.mark.asyncio
+async def test_fetch_cctp_v2_usdc_rejects_when_requote_still_exceeds_deposit(aiohttp_server):
+    fees = iter(["250000", "300000", "350000"])
+
+    async def handle_quote(request: web.Request):
+        body = await request.json()
+        return web.json_response(
+            {
+                "signedQuote": MOCK_SIGNED_QUOTE,
+                "feeTotalAmount": next(fees),
+                "feeToken": body["feeToken"],
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/v2/quote/burn/usdc/3/26", handle_quote)
+    server = await aiohttp_server(app)
+
+    info = create_cctp_info(iris_base_url=f"http://{server.host}:{server.port}")
+    asset, route = find_deposit_route(info, chain="ARB", asset_symbol="USD")
+
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(ValidationError):
+            await fetch_cctp_deposit_quote(
+                session,
+                cctp_info=info,
+                asset=asset,
+                route=route,
+                amount=Decimal("10"),
+                hook_data=HOOK_DATA,
+            )
+
+
+def test_to_token_units_rejects_fractional_and_non_finite_amounts():
+    assert_that(to_token_units(Decimal("1.000000"), 6), equal_to(1_000_000))
+    assert_that(to_token_units(Decimal("1.234567"), 6), equal_to(1_234_567))
+
+    for bad_amount in [
+        Decimal("1.0000006"),
+        Decimal("0.0000001"),
+        Decimal("0"),
+        Decimal("-1"),
+        Decimal("NaN"),
+        Decimal("Infinity"),
+    ]:
+        with pytest.raises(ValidationError):
+            to_token_units(bad_amount, 6)
 
 
 def test_route_validation_rejects_starknet_and_unsupported():

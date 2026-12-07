@@ -300,3 +300,94 @@ async def test_deposit_end_to_end_approve_and_burn(aiohttp_server, create_tradin
                 sign_transaction=lambda tx: bytes(eth_wallet.sign_transaction(tx).raw_transaction),
                 poll_interval_seconds=0.01,
             )
+
+
+@pytest.mark.asyncio
+async def test_deposit_refreshes_expired_quote_without_approval(aiohttp_server, create_trading_account):
+    from x10.clients.rest import RestApiClient
+
+    eth_wallet = Account.create()
+    quote_calls = 0
+    sent_raw_txs: list[str] = []
+
+    client_model = ClientModel(id=10, evm_wallet_address=eth_wallet.address)
+    account_model = AccountModel(
+        id=42,
+        description="main",
+        account_index=0,
+        status="ACTIVE",
+        l2_key="0x123",
+        l2_vault=500001,
+        bridge_starknet_address=BRIDGE_STARKNET_ADDRESS,
+    )
+
+    async def handle_iris_quote(request: web.Request) -> web.StreamResponse:
+        nonlocal quote_calls
+        quote_calls += 1
+        body = await request.json()
+        is_first_quote = quote_calls <= 2
+        return web.json_response(
+            {
+                "signedQuote": "0xdeadbeef" if is_first_quote else "0xcafebabe",
+                "feeTotalAmount": "250000",
+                "feeToken": body["feeToken"],
+                "expiry": {"blockEstimatedAt": 1 if is_first_quote else 2_000_000_000},
+            }
+        )
+
+    async def handle_rpc(request: web.Request) -> web.StreamResponse:
+        req = await request.json()
+        method = req["method"]
+        if method == "eth_call":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": hex(100_000_000)})
+        if method == "eth_chainId":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": hex(42161)})
+        if method == "eth_getTransactionCount":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": hex(len(sent_raw_txs))})
+        if method == "eth_estimateGas":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": hex(100_000)})
+        if method == "eth_getBlockByNumber":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": {"baseFeePerGas": hex(1_000_000_000)}})
+        if method == "eth_maxPriorityFeePerGas":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": hex(100_000_000)})
+        if method == "eth_sendRawTransaction":
+            sent_raw_txs.append(req["params"][0])
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": f"0x{len(sent_raw_txs):064x}"})
+        if method == "eth_getTransactionReceipt":
+            return web.json_response({"jsonrpc": "2.0", "id": 1, "result": {"status": "0x1"}})
+        raise AssertionError(f"Unexpected RPC method: {method}")
+
+    cctp_info_holder: list[CctpInfoModel] = []
+
+    async def handle_cctp_info(_request: web.Request) -> web.StreamResponse:
+        return web.Response(text=_wrap_json(cctp_info_holder[0]))
+
+    app = web.Application()
+    app.router.add_get("/user/client/info", _serve_json(client_model))
+    app.router.add_get("/user/account/info", _serve_json(account_model))
+    app.router.add_post("/v2/quote/burn/usdc/3/26", handle_iris_quote)
+    app.router.add_post("/rpc", handle_rpc)
+    app.router.add_get("/info/cctp", handle_cctp_info)
+
+    server = await aiohttp_server(app)
+    base_url = f"http://{server.host}:{server.port}"
+    cctp_info_holder.append(create_cctp_info(iris_base_url=base_url))
+
+    config = dataclasses.replace(
+        TESTNET_CONFIG, endpoints=dataclasses.replace(TESTNET_CONFIG.endpoints, api_base_url=base_url)
+    )
+
+    async with RestApiClient(config=config, stark_account=create_trading_account()) as rest_client:
+        result = await rest_client.account.deposit(
+            amount=Decimal("10"),
+            chain_id="ARB",
+            asset_symbol="USD",
+            rpc_url=f"{base_url}/rpc",
+            sign_transaction=lambda tx: bytes(eth_wallet.sign_transaction(tx).raw_transaction),
+            poll_interval_seconds=0.01,
+        )
+
+    assert_that(result.approval_tx_hash, none())
+    assert_that(len(sent_raw_txs), equal_to(1))
+    assert_that(quote_calls, equal_to(4))
+    assert_that(result.quote.signed_quote, equal_to("0xcafebabe"))

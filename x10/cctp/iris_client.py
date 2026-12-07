@@ -1,3 +1,4 @@
+import decimal
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -54,14 +55,17 @@ def get_default_deposit_speed(chain: str) -> CctpTransferSpeed:
 
 
 def to_token_units(amount: Decimal, decimals: int) -> int:
-    if amount <= 0:
+    if not amount.is_finite() or amount <= 0:
         raise ValidationError("Amount must be greater than zero")
 
     scale = Decimal(10) ** decimals
-    try:
-        units = int((amount * scale).to_integral_exact())
-    except InvalidOperation as exc:
-        raise ValidationError(f"Amount {amount} exceeds token precision ({decimals} decimals)") from exc
+    with decimal.localcontext() as ctx:
+        ctx.traps[decimal.Inexact] = True
+        try:
+            scaled = amount * scale
+            units = int(scaled.to_integral_exact())
+        except (InvalidOperation, decimal.Inexact) as exc:
+            raise ValidationError(f"Amount {amount} exceeds token precision ({decimals} decimals)") from exc
 
     if units <= 0:
         raise ValidationError("Amount must be greater than zero")
@@ -307,8 +311,33 @@ async def fetch_cctp_deposit_quote(
         if not second_result.ok or second_result.data is None:
             raise ApiError(f"Circle Iris quote error: {second_result.message}")
 
-        final_fee_units = int(second_result.data["feeTotalAmount"])
+        final_data = second_result.data
+        final_pre_finality = second_pre_finality
+        final_fee_units = int(final_data["feeTotalAmount"])
         approval_required_units = burn_amount_units + final_fee_units
+
+        if approval_required_units > entered_amount_units:
+            burn_amount_units = entered_amount_units - final_fee_units
+            if burn_amount_units <= 0:
+                raise ValidationError("Deposit amount is too small to cover the CCTP bridge fee")
+
+            third_result, third_pre_finality = await _request_usdc_quote_once(
+                session,
+                url=url,
+                amount_units=burn_amount_units,
+                fee_token=route.token_address,
+                hook_data=hook_data,
+                include_pre_finality=final_pre_finality,
+            )
+            if not third_result.ok or third_result.data is None:
+                raise ApiError(f"Circle Iris quote error: {third_result.message}")
+
+            final_data = third_result.data
+            final_pre_finality = third_pre_finality
+            final_fee_units = int(final_data["feeTotalAmount"])
+            approval_required_units = burn_amount_units + final_fee_units
+            if approval_required_units > entered_amount_units:
+                raise ValidationError("CCTP quote fee increased above requested deposit amount")
 
         return CctpDepositQuoteModel(
             protocol=CctpProtocol.CCTP_V2,
@@ -318,17 +347,17 @@ async def fetch_cctp_deposit_quote(
             destination_domain=cctp_info.arc_domain,
             token_address=route.token_address,
             spender_address=route.spender_address,
-            signed_quote=second_result.data["signedQuote"],
+            signed_quote=final_data["signedQuote"],
             fee_total_units=final_fee_units,
-            fee_token=second_result.data["feeToken"],
-            fee_token_usd=_parse_fee_token_usd(second_result.data),
+            fee_token=final_data["feeToken"],
+            fee_token_usd=_parse_fee_token_usd(final_data),
             burn_amount_units=burn_amount_units,
             receive_amount_units=burn_amount_units,
             approval_required_units=approval_required_units,
             native_fee_value=0,
             transfer_speed=resolved_speed,
-            pre_finality=second_pre_finality,
-            expires_at_ms=_parse_expiry_ms(second_result.data.get("expiry")),
+            pre_finality=final_pre_finality,
+            expires_at_ms=_parse_expiry_ms(final_data.get("expiry")),
             hook_data=hook_data,
         )
 
@@ -499,13 +528,11 @@ async def fetch_iris_message_status(
 
     raw_forward_state = msg.get("forwardState")
     forward_state = raw_forward_state.upper() if isinstance(raw_forward_state, str) else None
-    raw_status = msg.get("status")
-    status = raw_status.lower() if isinstance(raw_status, str) else None
 
     if forward_state in {"FAILED", "PERMANENTLY_FAILED"}:
         return IrisMessageStatusModel(state=IrisMessageState.FAILED, forward_state=forward_state)
 
-    if forward_state == "SUCCEEDED" or status == "complete":
+    if forward_state == "SUCCEEDED":
         return IrisMessageStatusModel(state=IrisMessageState.COMPLETE, forward_state=forward_state)
 
     return IrisMessageStatusModel(state=IrisMessageState.PENDING, forward_state=forward_state)

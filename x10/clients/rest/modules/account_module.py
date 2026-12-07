@@ -502,6 +502,7 @@ class AccountModule(BaseModule):
         )
 
         approval_tx_hash: Optional[str] = None
+        effective_allowance = allowance
         if allowance < quote.approval_required_units:
             approval_tx_hash = await send_evm_transaction(
                 session,
@@ -513,28 +514,30 @@ class AccountModule(BaseModule):
                 receipt_timeout_seconds=receipt_timeout_seconds,
                 poll_interval_seconds=poll_interval_seconds,
             )
+            effective_allowance = (
+                quote.approval_required_units if approval_amount_units is None else approval_amount_units
+            )
 
-            approved_amount = quote.approval_required_units if approval_amount_units is None else approval_amount_units
-            if int(time.time() * 1000) + CCTP_QUOTE_REFRESH_BUFFER_MS >= quote.expires_at_ms:
-                quote = await fetch_cctp_deposit_quote(
-                    session,
-                    cctp_info=cctp_info,
-                    asset=asset,
-                    route=route,
-                    amount=amount,
-                    hook_data=hook_data,
-                    transfer_speed=transfer_speed,
-                )
-                if quote.approval_required_units > approved_amount:
-                    raise ValidationError("Refreshed CCTP quote requires a higher token allowance than approved")
-                txs = build_cctp_deposit_transactions(
-                    cctp_info=cctp_info,
-                    asset=asset,
-                    route=route,
-                    quote=quote,
-                    refund_address=evm_wallet_address,
-                    approval_amount_units=approved_amount,
-                )
+        if int(time.time() * 1000) + CCTP_QUOTE_REFRESH_BUFFER_MS >= quote.expires_at_ms:
+            quote = await fetch_cctp_deposit_quote(
+                session,
+                cctp_info=cctp_info,
+                asset=asset,
+                route=route,
+                amount=amount,
+                hook_data=hook_data,
+                transfer_speed=transfer_speed,
+            )
+            if quote.approval_required_units > effective_allowance:
+                raise ValidationError("Refreshed CCTP quote requires a higher token allowance than available")
+            txs = build_cctp_deposit_transactions(
+                cctp_info=cctp_info,
+                asset=asset,
+                route=route,
+                quote=quote,
+                refund_address=evm_wallet_address,
+                approval_amount_units=effective_allowance,
+            )
 
         tx_hash = await send_evm_transaction(
             session,
