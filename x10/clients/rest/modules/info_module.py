@@ -5,18 +5,23 @@ from typing import List, Optional
 from x10.clients.rest.modules.base_module import BaseModule
 from x10.models.asset import AssetModel, AssetType
 from x10.models.candle import CandleInterval, CandleModel, CandleType
+from x10.models.cctp import CctpInfoModel
 from x10.models.funding_rate import FundingRateModel
 from x10.models.market import MarketModel, MarketStatsModel
 from x10.models.orderbook import OrderbookUpdateModel
 from x10.models.settings import SettingsModel
 from x10.utils.date import to_epoch_millis
-from x10.utils.http import send_get_request
+from x10.utils.http import WrappedApiResponseModel, send_get_request
 
 
 class InfoModule(BaseModule):
     async def get_settings(self):
         url = self._get_url("/info/settings")
         return await send_get_request(await self._get_session(), url, SettingsModel)
+
+    async def get_cctp_info(self) -> WrappedApiResponseModel[CctpInfoModel]:
+        url = self._get_url("/info/cctp")
+        return await send_get_request(await self._get_session(), url, CctpInfoModel)
 
     async def get_assets(self, *, asset_type: Optional[AssetType] = None):
         url = self._get_url("/info/assets", query={"type": asset_type})
