@@ -31,6 +31,7 @@ class AssetModel(X10BaseModel):
     version: int
     type: AssetType
     can_be_used_as_collateral: bool
+    arc_address: Optional[str] = None
 
     def to_settlement_asset(self) -> SettlementAsset:
         return SettlementAsset(
@@ -41,6 +42,7 @@ class AssetModel(X10BaseModel):
             starkex_resolution=self.starkex_resolution,
             l1_id=self.l1_id,
             l1_resolution=self.l1_resolution,
+            symbol=self.symbol,
         )
 
 

@@ -1,5 +1,20 @@
 # Migration Guide
 
+## Unreleased (CCTP deposits & withdrawals)
+
+- Migrated deposits and withdrawals to Circle CCTP V2 / CCTPx routes (EVM wallets only):
+  - Removed legacy Rhino bridge helpers (`AccountModule.get_bridge_config`, `AccountModule.get_bridge_quote`,
+    `AccountModule.commit_bridge_quote`) and `x10.models.bridge`.
+  - `AccountModule.withdraw` now requires an EVM-wallet client and a supported CCTP/Arc `chain_id` (no default
+    `"STRK"`, no `stark_address`, and no `quote_id` parameter). Starknet withdrawals are no longer supported.
+    Withdrawals validate routes against `GET /api/v1/info/cctp` and send the asset's actual symbol (previously
+    hardcoded to `"USD"`).
+  - Added `InfoModule.get_cctp_info` (`GET /api/v1/info/cctp`), `AccountModule.get_withdrawal_fee`,
+    `AccountModule.get_deposit_quote`, `AccountModule.prepare_deposit`, `AccountModule.deposit`, and
+    `AccountModule.get_deposit_status`, backed by `x10.models.cctp` and `x10.cctp`.
+  - Replaced `examples/cases/account/withdrawal_bridged.py` and `withdrawal_starknet.py` with
+    `withdrawal_cctp.py` and `deposit_cctp.py`.
+
 ## 2.6.0 -> 2.7.0
 
 - The `rfq_start_price` argument of `RestApiClient.place_order`, `BlockingTradingClient.create_and_place_order`

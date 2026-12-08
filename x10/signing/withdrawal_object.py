@@ -5,6 +5,7 @@ from fast_stark_crypto import get_withdrawal_msg_hash
 from x10.core.amount import InternalAmount, SettlementAsset
 from x10.core.client_config import ClientConfig, StarknetDomain
 from x10.core.stark_account import StarkPerpetualAccount
+from x10.models.asset import AssetModel
 from x10.models.base import SettlementSignatureModel
 from x10.models.withdrawal import (
     StarkWithdrawalSettlementModel,
@@ -20,7 +21,7 @@ SETTLEMENT_EXPIRATION_BUFFER_DAYS = 15
 def create_withdrawal_object(
     *,
     amount: Decimal,
-    asset: SettlementAsset,
+    asset: AssetModel | SettlementAsset,
     recipient_stark_address: str,
     stark_account: StarkPerpetualAccount,
     config: ClientConfig,
@@ -30,8 +31,11 @@ def create_withdrawal_object(
     nonce: int | None = None,
     quote_id: str | None = None,
 ) -> WithdrawalRequestModel:
+    settlement_asset = asset.to_settlement_asset() if isinstance(asset, AssetModel) else asset
+    asset_symbol = asset.symbol if isinstance(asset, AssetModel) else (asset.symbol or asset.name)
+
     expiration_timestamp = calc_settlement_expiration(SETTLEMENT_EXPIRATION_BUFFER_DAYS)
-    stark_amount = InternalAmount(amount, asset).to_stark_amount()
+    stark_amount = InternalAmount(amount, settlement_asset).to_stark_amount()
     starknet_domain: StarknetDomain = config.signing.starknet_domain
 
     if nonce is None:
@@ -40,7 +44,7 @@ def create_withdrawal_object(
     withdrawal_hash = get_withdrawal_msg_hash(
         recipient_hex=recipient_stark_address,
         position_id=stark_account.vault,
-        collateral_id=int(asset.starkex_id, base=16),
+        collateral_id=int(settlement_asset.starkex_id, base=16),
         amount=stark_amount.value,
         expiration=expiration_timestamp,
         salt=nonce,
@@ -56,7 +60,7 @@ def create_withdrawal_object(
     settlement = StarkWithdrawalSettlementModel(
         recipient=int(recipient_stark_address, 16),
         position_id=stark_account.vault,
-        collateral_id=int(asset.starkex_id, base=16),
+        collateral_id=int(settlement_asset.starkex_id, base=16),
         amount=stark_amount.value,
         expiration=TimestampModel(seconds=expiration_timestamp),
         salt=nonce,
@@ -73,5 +77,5 @@ def create_withdrawal_object(
         settlement=settlement,
         chain_id=chain_id,
         quote_id=quote_id,
-        asset="USD",
+        asset=asset_symbol,
     )

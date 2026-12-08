@@ -24,6 +24,7 @@ class SettlementAsset:
     starkex_resolution: int
     l1_id: HexString | None = None
     l1_resolution: int | None = None
+    symbol: str | None = None
 
 
 @dataclass(frozen=True)
