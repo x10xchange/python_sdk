@@ -22,7 +22,7 @@ MARKET_NAME = BTC_USD_MARKET
 
 async def run_example():
     rest_client = create_rest_client()
-    markets_dict = await rest_client.markets_info.get_markets_dict()
+    markets_dict = await rest_client.info.get_markets_dict()
 
     market = markets_dict[MARKET_NAME]
     adjust_price_by_pct = get_adjust_price_by_pct(market.trading_config)
