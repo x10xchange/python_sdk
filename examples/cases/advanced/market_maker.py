@@ -26,7 +26,7 @@ async def create_orders_task(
     get_best_price: Callable[[], Awaitable[Decimal | None]],
 ):
     rest_client = create_rest_client()
-    markets_dict = await rest_client.markets_info.get_markets_dict()
+    markets_dict = await rest_client.info.get_markets_dict()
 
     market = markets_dict[MARKET_NAME]
 
@@ -126,7 +126,7 @@ async def run_example():
     loop.add_signal_handler(SIGTERM, signal_handler)
 
     rest_client = create_rest_client()
-    markets_dict = await rest_client.markets_info.get_markets_dict()
+    markets_dict = await rest_client.info.get_markets_dict()
 
     market = markets_dict[MARKET_NAME]
 
