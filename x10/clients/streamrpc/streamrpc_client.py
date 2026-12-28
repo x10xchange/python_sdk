@@ -295,17 +295,21 @@ class StreamRpcClient:
                     self._dispatcher.reset_last_seq()
                     reconnect_delay = self._reconnect_initial_delay
 
-                    await self._resubscribe()
-                    self._ready.set()
+                    # Read in a separate task, otherwise nobody receives the responses `_resubscribe` waits for.
+                    read_task = asyncio.create_task(self._read_messages(ws))
 
-                    if not is_first_connection_attempt and self._on_reconnect:
-                        await self._on_reconnect(list(self._subscriptions))
+                    try:
+                        await self._resubscribe()
+                        self._ready.set()
 
-                    is_first_connection_attempt = False
+                        if not is_first_connection_attempt and self._on_reconnect:
+                            await self._on_reconnect(list(self._subscriptions))
 
-                    async for raw in ws:
-                        if isinstance(raw, str):
-                            self._dispatcher.dispatch_raw(raw)
+                        is_first_connection_attempt = False
+
+                        await read_task
+                    finally:
+                        read_task.cancel()
             except asyncio.CancelledError:
                 break
             except (ConnectionClosed, OSError, asyncio.TimeoutError) as exc:
@@ -330,6 +334,11 @@ class StreamRpcClient:
         self._fail_pending(StreamRpcConnectionError("Client stopped"))
 
         LOGGER.debug("Connection loop exited")
+
+    async def _read_messages(self, ws: WebSocketClientProtocol) -> None:
+        async for raw in ws:
+            if isinstance(raw, str):
+                self._dispatcher.dispatch_raw(raw)
 
     async def _resubscribe(self) -> None:
         """
