@@ -134,7 +134,12 @@ class RestApiClient:
         self.__stark_account = stark_account
 
         self.__info_module = InfoModule(config)
-        self.__account_module = AccountModule(config, api_key=api_key, stark_account=stark_account)
+        self.__account_module = AccountModule(
+            config,
+            api_key=api_key,
+            stark_account=stark_account,
+            info_module=self.__info_module,
+        )
         self.__order_management_module = OrderManagementModule(config, api_key=api_key)
         self.__vault_module = VaultModule(
             config,
