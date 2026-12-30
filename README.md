@@ -107,6 +107,10 @@ Placing orders and receiving updates in a blocking (synchronous) manner.
 Provides functionality for subscribing to real-time WebSocket updates.
 Each topic (stream) requires a separate WebSocket connection.
 
+Order books are also available in Protobuf, in much smaller messages: use `subscribe_to_orderbooks_protobuf(...)`, or
+`OrderBook.create(..., protobuf=True)` to have the book maintained for you. Sizes in these messages are the total at
+each price, not the change.
+
 ### RPC Streaming
 
 Provides functionality for subscribing to real-time WebSocket updates by using a single WebSocket connection.

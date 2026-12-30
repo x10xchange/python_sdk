@@ -47,6 +47,56 @@ async def test_orderbook_stream(create_orderbook_message):
 
 
 @pytest.mark.asyncio
+async def test_orderbook_protobuf_stream():
+    from x10.clients.stream import StreamClient
+
+    paths = []
+
+    async def serve_frame(websocket):
+        paths.append(websocket.path)
+        # Same bytes as in the server's wire format test
+        await websocket.send(bytes.fromhex("08071211" "0a0141" "1805" "2001" "3203d20101" "3a0302ac02"))
+
+    async with websockets.serve(serve_frame, "127.0.0.1", 0) as server:
+        stream_client = StreamClient(api_url=get_url_from_server(server))
+        async with stream_client.subscribe_to_orderbooks_protobuf("BTC-USD", depth=1) as stream:
+            frame = await stream.recv()
+
+    assert_that(paths, equal_to(["/orderbooks/BTC-USD?depth=1&format=protobuf"]))
+    assert_that(
+        frame.to_api_request_json(),
+        equal_to(
+            {
+                "seq": 7,
+                "updates": [
+                    {
+                        "market": "A",
+                        "type": "DELTA",
+                        "ts": 5,
+                        "bids": [{"price": "10.5", "size": "2"}, {"price": "10.4", "size": "300"}],
+                        "asks": [],
+                    }
+                ],
+            }
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_orderbook_protobuf_stream_from_server_without_protobuf(create_orderbook_message):
+    from x10.clients.stream import StreamClient
+    from x10.errors import NotSupportedError
+
+    message = create_orderbook_message().model_dump_json()
+
+    async with websockets.serve(serve_message(message), "127.0.0.1", 0) as server:
+        stream_client = StreamClient(api_url=get_url_from_server(server))
+        async with stream_client.subscribe_to_orderbooks_protobuf() as stream:
+            with pytest.raises(NotSupportedError):
+                await stream.recv()
+
+
+@pytest.mark.asyncio
 async def test_account_update_trade_stream(create_account_update_trade_message):
     from x10.clients.stream import StreamClient
 

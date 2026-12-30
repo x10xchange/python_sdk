@@ -35,6 +35,7 @@ aiohttp = ">=3.10.11"
 eth-account = ">=0.12.0"
 fast-stark-crypto = "==0.5.0"
 mcp = { version = ">=1.28.0", optional = true }
+protobuf = ">=4.25.0"
 pydantic = ">=2.9.0"
 python = "^3.10"
 pyyaml = ">=6.0.1"
@@ -61,15 +62,26 @@ pytest-mock = "==3.12.0"
 python-dotenv = "==1.0.1"
 safety = "==3.8.1"
 tox = "==4.11.4"
+types-protobuf = "==7.37.0.20261227"
 types-pyyaml = "==6.0.12.12"
 typing-extensions = "==4.15.0"
 
+
+[tool.black]
+extend-exclude = '_pb2\.pyi?$'
+
+[tool.isort]
+extend_skip_glob = ["*_pb2.py", "*_pb2.pyi"]
 
 [tool.mypy]
 packages = ["examples", "tests", "x10"]
 plugins = ["pydantic.mypy"]
 follow_untyped_imports = true
 check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "x10.proto.*"
+ignore_errors = true
 
 [tool.pydantic-mypy]
 init_forbid_extra = true

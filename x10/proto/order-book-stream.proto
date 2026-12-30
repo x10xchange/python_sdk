@@ -1,0 +1,25 @@
+syntax = "proto3";
+
+package extended.stream.v1;
+
+message OrderBookFrame {
+  uint64 seq = 1;
+  repeated OrderBookUpdate updates = 2;
+}
+
+message OrderBookUpdate {
+  enum Type {
+    DELTA = 0;
+    SNAPSHOT = 1;
+  }
+
+  string market = 1;
+  Type type = 2;
+  uint64 ts = 3;
+  sint32 price_exponent = 4;
+  sint32 size_exponent = 5;
+  repeated sint64 bid_prices = 6;
+  repeated uint64 bid_sizes = 7;
+  repeated sint64 ask_prices = 8;
+  repeated uint64 ask_sizes = 9;
+}

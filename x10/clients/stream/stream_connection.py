@@ -1,5 +1,5 @@
 from types import TracebackType
-from typing import AsyncIterator, Generic, Optional, Type, TypeVar
+from typing import AsyncIterator, Callable, Generic, Optional, Type, TypeVar
 
 import websockets
 from websockets.legacy.client import WebSocketClientProtocol
@@ -16,9 +16,9 @@ StreamMsgResponseType = TypeVar("StreamMsgResponseType", bound=X10BaseModel)
 
 class StreamConnection(Generic[StreamMsgResponseType]):
     __stream_url: str
-    __msg_model_class: Type[StreamMsgResponseType]
     __api_key: Optional[str]
     __close_timeout: float | None = None
+    __decode: Callable[[str | bytes], StreamMsgResponseType]
 
     __websocket: Optional[WebSocketClientProtocol]
 
@@ -29,13 +29,14 @@ class StreamConnection(Generic[StreamMsgResponseType]):
         msg_model_class: Type[StreamMsgResponseType],
         api_key: Optional[str],
         close_timeout: float | None = None,
+        decode: Callable[[str | bytes], StreamMsgResponseType] | None = None,
     ):
         super().__init__()
 
         self.__stream_url = stream_url
-        self.__msg_model_class = msg_model_class
         self.__api_key = api_key
         self.__close_timeout = close_timeout
+        self.__decode = decode or msg_model_class.model_validate_json
 
         self.__websocket = None
 
@@ -80,7 +81,7 @@ class StreamConnection(Generic[StreamMsgResponseType]):
 
         data = await self.__websocket.recv()
 
-        return self.__msg_model_class.model_validate_json(data)
+        return self.__decode(data)
 
     def __await__(self):
         return self.__await_impl__().__await__()
