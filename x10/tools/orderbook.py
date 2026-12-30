@@ -9,7 +9,7 @@ from sortedcontainers import SortedDict
 from x10.clients.stream import StreamClient
 from x10.core.client_config import ClientConfig
 from x10.models.http import StreamDataType
-from x10.models.orderbook import OrderbookUpdateModel
+from x10.models.orderbook import OrderbookFrameModel, OrderbookUpdateModel
 
 
 @dataclass
@@ -37,8 +37,9 @@ class OrderBook:
         best_bid_change_callback: Callable[[OrderBookEntry | None], Awaitable[None]] | None = None,
         start=False,
         depth: int | None = None,
+        protobuf: bool = False,
     ) -> "OrderBook":
-        ob = OrderBook(config, market_name, best_ask_change_callback, best_bid_change_callback, depth)
+        ob = OrderBook(config, market_name, best_ask_change_callback, best_bid_change_callback, depth, protobuf)
         if start:
             await ob.start_orderbook()
         return ob
@@ -50,6 +51,7 @@ class OrderBook:
         best_ask_change_callback: Callable[[OrderBookEntry | None], Awaitable[None]] | None = None,
         best_bid_change_callback: Callable[[OrderBookEntry | None], Awaitable[None]] | None = None,
         depth: int | None = None,
+        protobuf: bool = False,
     ) -> None:
         self.__stream_client = StreamClient(api_url=config.endpoints.stream_url)
         self.__market_name = market_name
@@ -59,6 +61,7 @@ class OrderBook:
         self.best_ask_change_callback = best_ask_change_callback
         self.best_bid_change_callback = best_bid_change_callback
         self.depth = depth
+        self.protobuf = protobuf
 
     async def update_orderbook(self, data: OrderbookUpdateModel):
         best_bid_before_update = self.best_bid()
@@ -121,6 +124,37 @@ class OrderBook:
             if self.best_ask_change_callback:
                 await self.best_ask_change_callback(now_best_ask)
 
+    async def apply_frame(self, frame: OrderbookFrameModel):
+        for update in frame.updates:
+            best_bid_before_update = self.best_bid()
+            best_ask_before_update = self.best_ask()
+
+            for entries, levels in ((self._bid_prices, update.bids), (self._ask_prices, update.asks)):
+                if update.type == StreamDataType.SNAPSHOT:
+                    entries.clear()
+                for level in levels:
+                    if level.size == 0:
+                        entries.pop(level.price, None)
+                    else:
+                        entries[level.price] = OrderBookEntry(price=level.price, amount=level.size)
+
+            now_best_bid = self.best_bid()
+            if best_bid_before_update != now_best_bid and self.best_bid_change_callback:
+                await self.best_bid_change_callback(now_best_bid)
+
+            now_best_ask = self.best_ask()
+            if best_ask_before_update != now_best_ask and self.best_ask_change_callback:
+                await self.best_ask_change_callback(now_best_ask)
+
+    async def __follow_protobuf_stream(self):
+        while True:
+            async with self.__stream_client.subscribe_to_orderbooks_protobuf(
+                self.__market_name, depth=self.depth
+            ) as stream:
+                async for frame in stream:
+                    await self.apply_frame(frame)
+            await asyncio.sleep(1)
+
     async def start_orderbook(self) -> asyncio.Task:
         loop = asyncio.get_running_loop()
 
@@ -138,7 +172,7 @@ class OrderBook:
                             await self.update_orderbook(event.data)
                 await asyncio.sleep(1)
 
-        self.__task = loop.create_task(inner())
+        self.__task = loop.create_task(self.__follow_protobuf_stream() if self.protobuf else inner())
         return self.__task
 
     def stop_orderbook(self):
